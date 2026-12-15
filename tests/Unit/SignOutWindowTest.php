@@ -8,7 +8,7 @@ use Illuminate\Validation\ValidationException;
 use ReflectionMethod;
 use Tests\TestCase;
 
-/** Sign-out: open 30 minutes either side of the end; earlier needs a reason; later is refused. */
+/** Sign-out: open 30 minutes either side of the end; earlier or later needs a reason. */
 class SignOutWindowTest extends TestCase
 {
     private const ZONE = 'Asia/Kolkata';
@@ -61,8 +61,23 @@ class SignOutWindowTest extends TestCase
         $this->assertSame('16:15', $early['at']->format('H:i'));
     }
 
-    public function test_signing_out_after_the_window_closes_is_refused(): void
+    public function test_signing_out_late_without_a_reason_is_refused(): void
     {
-        $this->assertRefused('2026-11-16 17:31', ['early_reason' => 'Late'], 'Sign-out closed at 5:30 pm');
+        $this->assertRefused('2026-11-16 17:31', [], 'reason for signing out late');
+        $this->assertRefused('2026-11-16 17:31', ['early_reason' => 'Wrong side'], 'reason for signing out late');
+    }
+
+    public function test_signing_out_late_with_a_reason_is_allowed_and_recorded(): void
+    {
+        $late = $this->check('2026-11-17 09:00', ['late_reason' => ' Forgot to sign out ']);
+
+        $this->assertSame('late', $late['kind']);
+        $this->assertSame('Forgot to sign out', $late['reason']);
+        $this->assertSame('2026-11-17 09:00', $late['at']->format('Y-m-d H:i'));
+    }
+
+    public function test_early_sign_out_is_marked_early(): void
+    {
+        $this->assertSame('early', $this->check('2026-11-16 16:00', ['reason' => 'Emergency'])['kind']);
     }
 }

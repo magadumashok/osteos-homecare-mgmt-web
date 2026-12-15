@@ -213,8 +213,8 @@ class DutyScheduleService
 
     /**
      * End a visit: only after signing in, within the sign-out window around
-     * the session's end time (see signOutWindow: earlier needs a reason,
-     * later is refused). A coordinator signing someone else out skips it.
+     * the session's end time (see signOutWindow: earlier or later needs a
+     * reason). A coordinator signing someone else out skips it.
      * The staff member's day rate is kept with the completed visit.
      *
      * @throws ValidationException
@@ -240,6 +240,7 @@ class DutyScheduleService
             ...$this->earlySignOutFields($early),
             'sign_out' => true,
             'signout_time' => $now->format('H:i'),
+            'signout_date' => $now->format('Y-m-d'),
             'signout_latitude' => $data['signout_latitude'] ?? null,
             'signout_longitude' => $data['signout_longitude'] ?? null,
             'daily_salary' => $this->dayRate($duty->staff_id),
@@ -343,11 +344,12 @@ class DutyScheduleService
     /**
      * Check a staff member's own sign-out against the window around $end:
      * open from `signout_early_minutes` before to `signout_late_minutes`
-     * after. Earlier is allowed only with an `early_reason`, which is
-     * returned (with when it happened) to record and send to the admins.
-     * Later is refused: a coordinator signs them out instead.
+     * after. Outside it a reason is required (`early_reason` before,
+     * `late_reason` after; `reason` works for either). The reason is
+     * returned, with which side and when, to record and send to the admins.
+     * Late sign-outs are never refused, so the day can still be paid.
      *
-     * @return array{reason: string, end: CarbonImmutable, at: CarbonImmutable}|null
+     * @return array{kind: 'early'|'late', reason: string, end: CarbonImmutable, at: CarbonImmutable}|null
      *
      * @throws ValidationException
      */
@@ -356,37 +358,45 @@ class DutyScheduleService
         $from = $end->subMinutes(config('homecare.attendance.signout_early_minutes'));
         $until = $end->addMinutes(config('homecare.attendance.signout_late_minutes'));
 
-        if ($now->gt($until)) {
-            $this->refuse("Sign-out closed at {$until->format('g:i a')} on {$until->format('j M')}. Ask your coordinator to sign you out.");
-        }
-        if ($now->gte($from)) {
+        if ($now->gte($from) && $now->lte($until)) {
             return null;
         }
 
-        $reason = trim((string) ($data['early_reason'] ?? ''));
+        $kind = $now->lt($from) ? 'early' : 'late';
+        $reason = trim((string) ($data["{$kind}_reason"] ?? $data['reason'] ?? ''));
         if ($reason === '') {
-            $this->refuse("The {$what} ends at {$end->format('g:i a')}. To sign out before {$from->format('g:i a')}, give a reason for leaving early.");
+            $this->refuse($kind === 'early'
+                ? "The {$what} ends at {$end->format('g:i a')}. To sign out before {$from->format('g:i a')}, give a reason for leaving early."
+                : "The {$what} ended at {$end->format('g:i a')} on {$end->format('j M')}. To sign out after {$until->format('g:i a')}, give a reason for signing out late.");
         }
 
-        return ['reason' => $reason, 'end' => $end, 'at' => $now];
+        return ['kind' => $kind, 'reason' => $reason, 'end' => $end, 'at' => $now];
     }
 
-    /** What an early sign-out records on the duty (or day); clears it otherwise. */
-    private function earlySignOutFields(?array $early): array
+    /** What an early or late sign-out records on the duty (or day); clears it otherwise. */
+    private function earlySignOutFields(?array $outside): array
     {
+        $early = ($outside['kind'] ?? null) === 'early';
+        $late = ($outside['kind'] ?? null) === 'late';
+
         return [
-            'early_signout' => (bool) $early,
-            'early_signout_reason' => $early['reason'] ?? null,
+            'early_signout' => $early,
+            'early_signout_reason' => $early ? $outside['reason'] : null,
+            'late_signout' => $late,
+            'late_signout_reason' => $late ? $outside['reason'] : null,
         ];
     }
 
-    /** Push to the center's admins (and owner) that someone left a duty early, and why. */
-    private function notifyEarlySignOut(StaffDutySchedule $duty, array $early): void
+    /** Push to the center's admins (and owner) that someone signed out early or late, and why. */
+    private function notifyEarlySignOut(StaffDutySchedule $duty, array $outside): void
     {
         $staff = $this->users->find($duty->staff_id);
         $who = $staff?->name ?: $duty->staff_id;
         $patient = $this->patients->find($duty->patient_id)?->patient_name ?? $duty->patient_id;
-        $minutes = (int) round($early['at']->diffInMinutes($early['end'], true));
+        $minutes = (int) round($outside['at']->diffInMinutes($outside['end'], true));
+        $late = $outside['kind'] === 'late';
+        $gap = $minutes >= 120 ? round($minutes / 60, 1).' hr' : "{$minutes} min";
+        $when = $late ? "{$gap} after the end" : "{$gap} before the end";
 
         $this->users->withRole('admin')
             ->push($this->users->owner())
@@ -394,9 +404,9 @@ class DutyScheduleService
             ->unique('username')
             ->each(fn (User $admin) => $this->push->notify(
                 $admin,
-                'Early sign-out',
-                "{$who} signed out from {$patient} at {$early['at']->format('g:i a')}, {$minutes} min before the end ({$early['end']->format('g:i a')}). Reason: {$early['reason']}",
-                ['type' => 'early_signout', 'duty_id' => (string) $duty->getKey()],
+                $late ? 'Late sign-out' : 'Early sign-out',
+                "{$who} signed out from {$patient} at {$outside['at']->format('g:i a, j M')}, {$when} ({$outside['end']->format('g:i a, j M')}). Reason: {$outside['reason']}",
+                ['type' => $late ? 'late_signout' : 'early_signout', 'duty_id' => (string) $duty->getKey()],
             ));
     }
 
@@ -450,6 +460,9 @@ class DutyScheduleService
             $duty->signout_time = $day?->signout_time ?? '';
             $duty->early_signout = (bool) $day?->early_signout;
             $duty->early_signout_reason = $day?->early_signout_reason;
+            $duty->late_signout = (bool) $day?->late_signout;
+            $duty->late_signout_reason = $day?->late_signout_reason;
+            $duty->signout_date = $day?->signout_date;
         });
     }
 
@@ -585,6 +598,19 @@ class DutyScheduleService
             ->where('not_attended', false)
             ->where('live_in', '!=', true)
             ->get();
+
+        // Today also lists visits from earlier days never signed out of, so
+        // they can still be signed out (late, with a reason) and paid.
+        if ($date === $this->today()) {
+            $visits = $visits->concat(StaffDutySchedule::where('staff_id', $staffId)
+                ->where('end_date', '<', $date)
+                ->where('end_date', '>=', CarbonImmutable::parse($date)->subDays(7)->format('Y-m-d'))
+                ->where('sign_in', true)
+                ->where('sign_out', '!=', true)
+                ->where('not_attended', false)
+                ->where('live_in', '!=', true)
+                ->get());
+        }
 
         $liveIn = $this->liveInOn($date)
             ->where('staff_id', $staffId)

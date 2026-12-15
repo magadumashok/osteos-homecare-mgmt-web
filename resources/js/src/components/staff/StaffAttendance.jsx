@@ -79,6 +79,11 @@ const StaffAttendance = () => {
                             Left early: {row.original.early_signout_reason || "no reason"}
                         </div>
                     )}
+                    {row.original.late_signout && (
+                        <div style={{ fontSize: 12, color: "#b26a00" }} title={row.original.late_signout_reason ?? ""}>
+                            Signed out late{row.original.signout_date ? ` (${row.original.signout_date})` : ""}: {row.original.late_signout_reason || "no reason"}
+                        </div>
+                    )}
                 </>
             ),
         },

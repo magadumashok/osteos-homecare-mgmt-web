@@ -174,6 +174,9 @@ const SchedulesTab = ({ patient }) => {
                     {row.original.early_signout && (
                         <div style={{ fontSize: 12, color: "#c0392b" }}>Left early: {row.original.early_signout_reason || "no reason"}</div>
                     )}
+                    {row.original.late_signout && (
+                        <div style={{ fontSize: 12, color: "#b26a00" }}>Signed out late: {row.original.late_signout_reason || "no reason"}</div>
+                    )}
                 </>
             ),
         },
