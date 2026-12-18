@@ -78,10 +78,10 @@ return [
             // The duty message to the nurse or caretaker, without the patient's
             // phone number or the driver (these replace staff_duty* above).
             // {{1}} staff, {{2}} patient, {{3}} date, {{4}} time, {{5}} address, {{6}} address link;
-            // the "with service" one adds {{7}} service, {{8}} fees. Until its
-            // template id is set, the plain one goes instead.
+            // the "with service" one adds {{7}} service, {{8}} fees (sent when
+            // the patient has a service).
             'staff_duty_private' => env('TWILIO_TPL_STAFF_DUTY_PRIVATE', 'HX19781dc4f31656bc9ae14684f3273932'),
-            'staff_duty_private_with_service' => env('TWILIO_TPL_STAFF_DUTY_PRIVATE_WITH_SERVICE'),
+            'staff_duty_private_with_service' => env('TWILIO_TPL_STAFF_DUTY_PRIVATE_WITH_SERVICE', 'HX299273a9a45ef9902e1057b76d466972'),
         ],
     ],
 
