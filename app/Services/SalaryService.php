@@ -15,6 +15,7 @@ use Illuminate\Support\Collection;
  *
  * Each completed duty keeps the rate at sign-out, so changing a salary
  * does not change days already worked; older duties use the current rate.
+ * A duty signed in to half its length or more late pays half.
  */
 class SalaryService
 {
@@ -50,7 +51,9 @@ class SalaryService
             'live_in' => $liveIn,
             'signin_time' => $record->signin_time,
             'signout_time' => $record->signout_time,
-            'rate' => $this->rate($record->daily_salary),
+            'half_pay' => (bool) $record->half_pay,
+            'late_signin_reason' => $record->late_signin_reason,
+            'rate' => $this->dutyRate($record, $current),
         ];
 
         $days = $this->days($visits->map(fn ($v) => $entry($v, false))->concat($stays->map(fn ($d) => $entry($d, true))), $current);
@@ -86,6 +89,21 @@ class SalaryService
             ])
             ->sortKeysDesc()
             ->values();
+    }
+
+    /**
+     * What one completed duty pays: the rate kept at sign-out (else the
+     * current one), halved when the staff member signed in half the duty
+     * or more late. Null leaves the day to the current rate.
+     */
+    private function dutyRate(DutyDay|StaffDutySchedule $record, ?float $current): ?float
+    {
+        $rate = $this->rate($record->daily_salary);
+        if (! $record->half_pay) {
+            return $rate;
+        }
+
+        return ($rate ?? $current) === null ? null : round(($rate ?? $current) / 2, 2);
     }
 
     private function rate(mixed $value): ?float

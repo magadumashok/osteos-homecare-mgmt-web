@@ -76,6 +76,15 @@ class StaffProfilePdfService
         return $this->files->relativeUrl($this->refresh($user));
     }
 
+    /**
+     * The staff member's police verification (as uploaded) under the
+     * documents URL, for a WhatsApp document header; null when there is none.
+     */
+    public function policeVerificationForWhatsApp(?User $user): ?string
+    {
+        return $user && filled($user->police_verification) ? $this->files->relativeUrl($user->police_verification) : null;
+    }
+
     public function hasSources(User $user): bool
     {
         return filled($user->profile_image) && filled($user->aadhaar_card);

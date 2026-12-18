@@ -67,7 +67,21 @@ const StaffAttendance = () => {
         { header: "Date", accessorKey: "date", cell: ({ row }) => fmtDate(row.original.date) },
         { header: "Patient", accessorKey: "patient_name", cell: ({ row }) => row.original.patient_name ?? row.original.patient_id },
         { header: "Duty", id: "slot", cell: ({ row }) => dutyTime(row.original) },
-        { header: "Signed in", accessorKey: "signin_time", cell: ({ row }) => fmtTime(row.original.signin_time) },
+        {
+            header: "Signed in",
+            accessorKey: "signin_time",
+            cell: ({ row }) => (
+                <>
+                    {fmtTime(row.original.signin_time)}
+                    {row.original.late_signin && (
+                        <div style={{ fontSize: 12, color: "#b26a00" }} title={row.original.late_signin_reason ?? ""}>
+                            Late: {row.original.late_signin_reason || "no reason"}
+                        </div>
+                    )}
+                    {row.original.half_pay && <div style={{ fontSize: 12, color: "#c0392b", fontWeight: 600 }}>Half pay</div>}
+                </>
+            ),
+        },
         {
             header: "Signed out",
             accessorKey: "signout_time",

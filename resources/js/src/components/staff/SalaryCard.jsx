@@ -61,6 +61,9 @@ const SalaryCard = ({ staffId, title = "Salary" }) => {
                     <span style={{ color: colors.muted }}>
                         {" · "}{fmtTime(d.signin_time)} – {fmtTime(d.signout_time)}{d.live_in ? " · 24-hour" : ""}
                     </span>
+                    {d.half_pay && (
+                        <span style={{ color: "#c0392b", fontWeight: 600 }} title={d.late_signin_reason ?? ""}> · Half pay (late sign-in)</span>
+                    )}
                 </div>
             )),
         },

@@ -86,10 +86,12 @@ class DutyScheduleController extends Controller
         return $this->response(true, 'Duty rescheduled.', 200, $duty);
     }
 
-    /** Within a few minutes of the start time; the server's clock decides (signin_time is ignored). */
+    /** From a few minutes before the start time; later than the window with `late_reason`. The server's clock decides (signin_time is ignored). */
     public function signIn(Request $request, string $id): JsonResponse
     {
         $data = $request->validate([
+            'late_reason' => ['nullable', 'string', 'max:1000'],
+            'reason' => ['nullable', 'string', 'max:1000'],
             'signin_time' => ['nullable', Rules::TIME],
             // Coordinators: the day of a 24-hour duty to sign in for (default today).
             'date' => ['nullable', Rules::DATE],

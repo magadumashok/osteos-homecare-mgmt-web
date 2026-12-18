@@ -46,6 +46,9 @@ class StaffDutySchedule extends TenantModel
         // Signed out before the window opened or after it closed, and why (admins were told).
         'early_signout', 'early_signout_reason',
         'late_signout', 'late_signout_reason', 'signout_date',
+        // Signed in after the window, why, and how many minutes late; half
+        // pay when half the visit or more had passed.
+        'late_signin', 'late_signin_reason', 'late_signin_minutes', 'half_pay',
         'not_attended', 'not_attended_reason', 'specimen_images',
         'live_in', 'skipped_dates', 'covers_duty_id', 'presence_photos',
         // The staff member's day rate when they signed out (for salary).
@@ -60,6 +63,7 @@ class StaffDutySchedule extends TenantModel
             'sign_out' => false, 'signout_time' => '',
             'early_signout' => false, 'early_signout_reason' => null,
             'late_signout' => false, 'late_signout_reason' => null, 'signout_date' => null,
+            'late_signin' => false, 'late_signin_reason' => null, 'late_signin_minutes' => null, 'half_pay' => false,
             'not_attended' => false, 'not_attended_reason' => '',
         ];
     }

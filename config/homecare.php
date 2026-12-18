@@ -69,6 +69,19 @@ return [
             // {{1}} patient, {{2}} staff, {{3}} homecare, {{4}} date, {{5}} time, {{6}} PDF path.
             'patient_duty_with_profile' => env('TWILIO_TPL_PATIENT_DUTY_WITH_PROFILE', 'HX1128a80d8dd888df508fad439552ce9e'),
             'patient_duty_rescheduled_with_profile' => env('TWILIO_TPL_PATIENT_DUTY_RESCHEDULED_WITH_PROFILE', 'HXab5506ccfa302621cb25b0d0670bf804'),
+
+            // Sent to the patient after the duty message when the staff member
+            // has a police verification uploaded, as a document header
+            // "https://hccsdoc.osteos.io/{{2}}". {{1}} staff, {{2}} file path.
+            'patient_police_verification' => env('TWILIO_TPL_PATIENT_POLICE_VERIFICATION', 'HX7902f9d98e403bdd801526292082c256'),
+
+            // The duty message to the nurse or caretaker, without the patient's
+            // phone number or the driver (these replace staff_duty* above).
+            // {{1}} staff, {{2}} patient, {{3}} date, {{4}} time, {{5}} address, {{6}} address link;
+            // the "with service" one adds {{7}} service, {{8}} fees. Until its
+            // template id is set, the plain one goes instead.
+            'staff_duty_private' => env('TWILIO_TPL_STAFF_DUTY_PRIVATE', 'HX19781dc4f31656bc9ae14684f3273932'),
+            'staff_duty_private_with_service' => env('TWILIO_TPL_STAFF_DUTY_PRIVATE_WITH_SERVICE'),
         ],
     ],
 

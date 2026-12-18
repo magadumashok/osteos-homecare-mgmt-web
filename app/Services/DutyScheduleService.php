@@ -164,11 +164,14 @@ class DutyScheduleService
     }
 
     /**
-     * Start a visit. Staff may sign in only within a few minutes either
-     * side of the start time (center's local time), and not while they are
-     * still signed in elsewhere or on a 24-hour duty. A coordinator signing
-     * someone else in skips the time window. The time recorded is the
-     * server's, not the phone's. A 24-hour duty is signed in once a day.
+     * Start a visit. Staff may sign in from a few minutes before the start
+     * time (center's local time) until the visit ends, and not while they
+     * are still signed in elsewhere or on a 24-hour duty. Later than
+     * `signin_late_minutes` after the start needs a reason (see
+     * lateSignIn: admins are told, and half the duty or more missed means
+     * half pay). A coordinator signing someone else in skips the window.
+     * The time recorded is the server's, not the phone's. A 24-hour duty is
+     * signed in once a day.
      *
      * @throws ValidationException
      */
@@ -187,16 +190,19 @@ class DutyScheduleService
         }
 
         $now = CarbonImmutable::now($this->tenants->timezone());
+        $late = null;
 
         if ($enforceWindow) {
-            [$start] = $this->interval($duty);
+            [$start, $end] = $this->interval($duty);
             $from = $start->subMinutes(config('homecare.attendance.signin_early_minutes'));
-            $until = $start->addMinutes(config('homecare.attendance.signin_late_minutes'));
 
-            if ($now->lt($from) || $now->gt($until)) {
-                $this->refuse("You can sign in only between {$from->format('g:i a')} and {$until->format('g:i a')} on {$start->format('j M')}."
-                    .($now->gt($until) ? ' Ask your coordinator to reschedule the duty.' : ''));
+            if ($now->lt($from)) {
+                $this->refuse("You can sign in from {$from->format('g:i a')} on {$from->format('j M')}.");
             }
+            if ($now->gte($end)) {
+                $this->refuse("This duty ended at {$end->format('g:i a')} on {$end->format('j M')}. Ask your coordinator to sign you in.");
+            }
+            $late = $this->lateSignIn($start, $end, $now, $data, 'session');
         }
 
         if ($busy = $this->busyWith($duty)) {
@@ -204,11 +210,82 @@ class DutyScheduleService
         }
 
         $duty->update([
+            ...$this->lateSignInFields($late),
             'sign_in' => true,
             'signin_time' => $now->format('H:i'),
             'signin_latitude' => $data['signin_latitude'] ?? null,
             'signin_longitude' => $data['signin_longitude'] ?? null,
         ]);
+
+        if ($late) {
+            $this->notifyLateSignIn($duty, $late);
+        }
+    }
+
+    /**
+     * A sign-in more than `signin_late_minutes` after $start needs a
+     * `late_reason` (or `reason`). Returned with how late it was, and
+     * whether half the duty or more ($start to $end) was missed, which
+     * halves the pay for it. Null when on time.
+     *
+     * @return array{reason: string, start: CarbonImmutable, at: CarbonImmutable, minutes: int, half_pay: bool}|null
+     *
+     * @throws ValidationException
+     */
+    private function lateSignIn(CarbonImmutable $start, CarbonImmutable $end, CarbonImmutable $now, array $data, string $what): ?array
+    {
+        $until = $start->addMinutes(config('homecare.attendance.signin_late_minutes'));
+        if ($now->lte($until)) {
+            return null;
+        }
+
+        $minutes = (int) floor($start->diffInMinutes($now, true));
+        $length = (int) round($start->diffInMinutes($end, true));
+        $halfPay = $length > 0 && $minutes * 2 >= $length;
+
+        $reason = trim((string) ($data['late_reason'] ?? $data['reason'] ?? ''));
+        if ($reason === '') {
+            $this->refuse("The {$what} started at {$start->format('g:i a')} on {$start->format('j M')}. To sign in after {$until->format('g:i a')}, give a reason for being late."
+                .($halfPay ? ' Half the duty or more has passed, so it will be paid at half the day rate.' : ''));
+        }
+
+        return ['reason' => $reason, 'start' => $start, 'at' => $now, 'minutes' => $minutes, 'half_pay' => $halfPay];
+    }
+
+    /** What a late sign-in records on the duty (or day); clears it otherwise. */
+    private function lateSignInFields(?array $late): array
+    {
+        return [
+            'late_signin' => (bool) $late,
+            'late_signin_reason' => $late['reason'] ?? null,
+            'late_signin_minutes' => $late['minutes'] ?? null,
+            'half_pay' => (bool) ($late['half_pay'] ?? false),
+        ];
+    }
+
+    /** Push to the center's admins (and owner) that someone signed in late, and why. */
+    private function notifyLateSignIn(StaffDutySchedule $duty, array $late): void
+    {
+        $who = $this->users->find($duty->staff_id)?->name ?: $duty->staff_id;
+        $patient = $this->patients->find($duty->patient_id)?->patient_name ?? $duty->patient_id;
+        $gap = $late['minutes'] >= 120 ? round($late['minutes'] / 60, 1).' hr' : "{$late['minutes']} min";
+
+        $this->notifyAdmins(
+            'Late sign-in',
+            "{$who} signed in at {$patient} at {$late['at']->format('g:i a, j M')}, {$gap} after the start ({$late['start']->format('g:i a, j M')})."
+                .($late['half_pay'] ? ' Half pay for this duty.' : '')." Reason: {$late['reason']}",
+            ['type' => 'late_signin', 'duty_id' => (string) $duty->getKey()],
+        );
+    }
+
+    /** A push to every admin of the center and its owner. */
+    private function notifyAdmins(string $title, string $body, array $data): void
+    {
+        $this->users->withRole('admin')
+            ->push($this->users->owner())
+            ->filter()
+            ->unique('username')
+            ->each(fn (User $admin) => $this->push->notify($admin, $title, $body, $data));
     }
 
     /**
@@ -254,8 +331,9 @@ class DutyScheduleService
     /**
      * Start a day of a 24-hour duty: today (a coordinator may give another
      * day), on a day the duty runs and was not skipped, after signing out
-     * of the previous day. With a `day_start_time`, only within a few
-     * minutes of it, as for a shift; older duties without one have no window.
+     * of the previous day. With a `day_start_time`, from a few minutes
+     * before it; later than the window needs a reason, as for a shift (12
+     * hours late or more is half pay). Older duties without one have no window.
      *
      * @throws ValidationException
      */
@@ -267,6 +345,22 @@ class DutyScheduleService
         $timed = $enforceWindow && filled($duty->day_start_time);
         $windowDay = $timed ? $duty->signInDayAt($now, $early, $late) : null;
         $date = $windowDay ?? (! $enforceWindow && ! empty($data['date']) ? $data['date'] : $now->format('Y-m-d'));
+        $lateIn = null;
+
+        // Past the window: a late sign-in for the day that started last
+        // (today's start time, or yesterday's if today's is still ahead),
+        // with a reason. If that day is off or already worked, it is just early.
+        if ($timed && $windowDay === null) {
+            $todayStart = TimeFormat::at($now->format('Y-m-d'), $duty->day_start_time, $now->getTimezone()->getName());
+            $dayStart = $now->gte($todayStart) ? $todayStart : $todayStart->subDay();
+            $date = $dayStart->format('Y-m-d');
+
+            $worked = DutyDay::where('duty_id', (string) $duty->getKey())->where('date', $date)->where('sign_in', true)->exists();
+            if (! $duty->not_attended && (! $duty->covers($date) || $duty->isSkipped($date) || $worked)) {
+                $from = ($now->lt($todayStart) ? $todayStart : $todayStart->addDay())->subMinutes($early);
+                $this->refuse("You can sign in from {$from->format('g:i a')} on {$from->format('j M')}.");
+            }
+        }
 
         if ($duty->not_attended) {
             $this->refuse('This duty was cancelled.');
@@ -283,12 +377,8 @@ class DutyScheduleService
             $this->refuse('You have already signed in for this day.');
         }
         if ($timed && $windowDay === null) {
-            $start = TimeFormat::at($now->format('Y-m-d'), $duty->day_start_time, $now->getTimezone()->getName());
-            $from = $start->subMinutes($early);
-            $until = $start->addMinutes($late);
-
-            $this->refuse("You can sign in only between {$from->format('g:i a')} and {$until->format('g:i a')}."
-                .($now->gt($until) ? ' Ask your coordinator.' : ''));
+            $start = TimeFormat::at($date, $duty->day_start_time, $now->getTimezone()->getName());
+            $lateIn = $this->lateSignIn($start, $start->addDay(), $now, $data, '24-hour day');
         }
         if ($busy = $this->busyWith($duty)) {
             $this->refuse($busy);
@@ -297,6 +387,7 @@ class DutyScheduleService
         DutyDay::updateOrCreate(
             ['duty_id' => (string) $duty->getKey(), 'date' => $date],
             [
+                ...$this->lateSignInFields($lateIn),
                 'patient_id' => $duty->patient_id,
                 'staff_id' => $duty->staff_id,
                 'sign_in' => true,
@@ -307,6 +398,10 @@ class DutyScheduleService
                 'signout_time' => '',
             ],
         );
+
+        if ($lateIn) {
+            $this->notifyLateSignIn($duty, $lateIn);
+        }
     }
 
     /**
@@ -398,16 +493,11 @@ class DutyScheduleService
         $gap = $minutes >= 120 ? round($minutes / 60, 1).' hr' : "{$minutes} min";
         $when = $late ? "{$gap} after the end" : "{$gap} before the end";
 
-        $this->users->withRole('admin')
-            ->push($this->users->owner())
-            ->filter()
-            ->unique('username')
-            ->each(fn (User $admin) => $this->push->notify(
-                $admin,
-                $late ? 'Late sign-out' : 'Early sign-out',
-                "{$who} signed out from {$patient} at {$outside['at']->format('g:i a, j M')}, {$when} ({$outside['end']->format('g:i a, j M')}). Reason: {$outside['reason']}",
-                ['type' => $late ? 'late_signout' : 'early_signout', 'duty_id' => (string) $duty->getKey()],
-            ));
+        $this->notifyAdmins(
+            $late ? 'Late sign-out' : 'Early sign-out',
+            "{$who} signed out from {$patient} at {$outside['at']->format('g:i a, j M')}, {$when} ({$outside['end']->format('g:i a, j M')}). Reason: {$outside['reason']}",
+            ['type' => $late ? 'late_signout' : 'early_signout', 'duty_id' => (string) $duty->getKey()],
+        );
     }
 
     /** The day of a 24-hour duty signed in to and not yet signed out of. */
@@ -463,6 +553,10 @@ class DutyScheduleService
             $duty->late_signout = (bool) $day?->late_signout;
             $duty->late_signout_reason = $day?->late_signout_reason;
             $duty->signout_date = $day?->signout_date;
+            $duty->late_signin = (bool) $day?->late_signin;
+            $duty->late_signin_reason = $day?->late_signin_reason;
+            $duty->late_signin_minutes = $day?->late_signin_minutes;
+            $duty->half_pay = (bool) $day?->half_pay;
         });
     }
 
@@ -738,11 +832,6 @@ class DutyScheduleService
     }
 
     /**
-     * Tell the staff member, patient and driver about a new or moved duty.
-     * Which template is used depends on whether the patient is on a
-     * service package (the package and fee are then included).
-     */
-    /**
      * The duty WhatsApp to the patient. When the staff member has both a
      * profile photo and an Aadhaar card, and a "<template>_with_profile"
      * template (same text plus a document header "<documents url>/{{n}}")
@@ -759,6 +848,11 @@ class DutyScheduleService
             : $this->whatsapp->send($patient->mobile, $template, $variables);
     }
 
+    /**
+     * Tell the staff member, patient and driver about a new or moved duty.
+     * The staff member also gets the service and fees when the patient has
+     * a service; the patient's phone number is not sent to them.
+     */
     private function notifyAssignment(StaffDutySchedule $duty, Patient $patient, ?User $driver, bool $rescheduled): void
     {
         $staff = $this->users->find($duty->staff_id);
@@ -767,26 +861,26 @@ class DutyScheduleService
         // Live-in duties have no visit time: the templates' time slot says how long the stay is.
         $time = $duty->live_in ? "24-hour care until {$duty->end_date}" : TimeFormat::to12Hour($duty->start_time);
         $homecare = $this->tenants->displayName();
-        $driverName = trim((string) ($driver?->name ?? $duty->driver));
-        $hasDriver = $driverName !== '';
         $directions = $this->patients->directionsLink($patient);
 
-        // The no-driver templates have no driver placeholder.
-        $toStaff = [$staffName, $patient->patient_name, $duty->date, $time, $patient->address, $directions, $patientMobile];
-        if ($hasDriver) {
-            $toStaff[] = $driverName;
-        }
+        // The nurse or caretaker is not sent the patient's phone number.
+        $toStaff = [$staffName, $patient->patient_name, $duty->date, $time, $patient->address ?: 'not provided', $directions ?: 'not available'];
         $toPatient = [$patient->patient_name, $staffName, $homecare, $duty->date, $time];
 
-        // Only the nurse or caretaker is told the service and fees; the patient
-        // gets the same message either way (with the staff profile PDF when there is one).
-        if ($patient->service_package) {
-            $package = [$patient->service_package, trim($patient->fees.' '.config('homecare.twilio.currency'))];
-            $this->whatsapp->send($this->reference->userNumber($staff), $hasDriver ? 'staff_duty_with_package' : 'staff_duty_with_package_no_driver', [...$toStaff, ...$package]);
+        // Only the nurse or caretaker is told the service and fees (when the
+        // patient has a service); the patient gets the same message either
+        // way, with the staff profile PDF and police verification when there are.
+        $service = trim((string) ($duty->service ?: $patient->service ?: $patient->service_package));
+        if ($service !== '' && config('homecare.twilio.templates.staff_duty_private_with_service')) {
+            $fees = filled($patient->fees) ? trim($patient->fees.' '.config('homecare.twilio.currency')) : 'not set';
+            $this->whatsapp->send($this->reference->userNumber($staff), 'staff_duty_private_with_service', [...$toStaff, $service, $fees]);
         } else {
-            $this->whatsapp->send($this->reference->userNumber($staff), $hasDriver ? 'staff_duty' : 'staff_duty_no_driver', $toStaff);
+            $this->whatsapp->send($this->reference->userNumber($staff), 'staff_duty_private', $toStaff);
         }
         $this->sendToPatient($patient, $staff, $rescheduled ? 'patient_duty_rescheduled' : 'patient_duty', $toPatient);
+        if ($police = $this->profilePdf->policeVerificationForWhatsApp($staff)) {
+            $this->whatsapp->send($patient->mobile, 'patient_police_verification', [$staffName, $police]);
+        }
 
         if ($driver) {
             $this->whatsapp->send($this->reference->userNumber($driver), $rescheduled ? 'driver_duty_rescheduled' : 'driver_duty', [

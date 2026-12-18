@@ -171,6 +171,11 @@ const SchedulesTab = ({ patient }) => {
             cell: ({ row }) => (
                 <>
                     {`${fmtTime(row.original.signin_time)} / ${fmtTime(row.original.signout_time)}`}
+                    {row.original.late_signin && (
+                        <div style={{ fontSize: 12, color: "#b26a00" }}>
+                            Signed in late{row.original.half_pay ? " (half pay)" : ""}: {row.original.late_signin_reason || "no reason"}
+                        </div>
+                    )}
                     {row.original.early_signout && (
                         <div style={{ fontSize: 12, color: "#c0392b" }}>Left early: {row.original.early_signout_reason || "no reason"}</div>
                     )}
